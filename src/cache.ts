@@ -1,6 +1,3 @@
-import { HFModel } from "./types";
-import { fetchCandidateModels } from "./registry/huggingface";
-
 const DEFAULT_TTL_MS = 5 * 60 * 1000; // 5 minutes
 
 interface CacheEntry<T> {
@@ -39,26 +36,4 @@ export class TTLCache<T> {
   get size(): number {
     return this.store.size;
   }
-}
-
-// Module-level singleton cache, keyed by task string (fetchCandidateModels
-// only varies by task, since that's what maps to pipeline_tag).
-const candidateModelsCache = new TTLCache<HFModel[]>();
-
-/**
- * Cached wrapper around fetchCandidateModels. Same task within the TTL
- * window returns the cached list instead of hitting HuggingFace again.
- */
-export async function fetchCandidateModelsCached(task: string): Promise<HFModel[]> {
-  const cached = candidateModelsCache.get(task);
-  if (cached) return cached;
-
-  const result = await fetchCandidateModels(task);
-  candidateModelsCache.set(task, result);
-  return result;
-}
-
-/** Exposed for tests that need to reset cache state between runs. */
-export function clearCandidateModelsCache(): void {
-  candidateModelsCache.clear();
 }

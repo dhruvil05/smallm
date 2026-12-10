@@ -10,6 +10,8 @@ import { validateCacheOptions } from "./validate";
  */
 export const MAX_TASK_LENGTH = 512;
 export const MAX_DOMAIN_LENGTH = 128;
+const MAX_LICENSES = 50;
+const MAX_LICENSE_LENGTH = 64;
 
 const SCALAR_FIELDS = ["task", "contextLength", "maxParamsB", "domain", "maxLatencyMs", "limit", "scoringMode"] as const;
 
@@ -126,6 +128,18 @@ export function validateQuery(
     validateCacheOptions(query.cacheOptions, "query.cacheOptions");
   }
 
+  if (query.licenses !== undefined) {
+    if (!Array.isArray(query.licenses) || query.licenses.length === 0 || query.licenses.length > MAX_LICENSES) {
+      throw new ValidationError(`query.licenses must be a non-empty array of at most ${MAX_LICENSES} entries when provided`);
+    }
+    for (const l of query.licenses) {
+      if (typeof l !== "string" || l.trim() === "" || l.length > MAX_LICENSE_LENGTH) {
+        throw new ValidationError(`query.licenses entries must be non-empty strings of at most ${MAX_LICENSE_LENGTH} characters`);
+      }
+    }
+    query.licenses = query.licenses.map((l) => l.trim().toLowerCase());
+  }
+
   return {
     ...query,
     limit: query.limit ?? DEFAULT_LIMIT,
@@ -157,6 +171,9 @@ function snapshotQuery(raw: ModelQuery): ModelQuery {
 
   const providers = raw.providers as unknown;
   if (providers !== undefined) snap.providers = Array.isArray(providers) ? Array.from(providers) : providers;
+
+  const licenses = raw.licenses as unknown;
+  if (licenses !== undefined) snap.licenses = Array.isArray(licenses) ? Array.from(licenses) : licenses;
 
   const cacheOptions = raw.cacheOptions as unknown;
   if (cacheOptions !== undefined) {

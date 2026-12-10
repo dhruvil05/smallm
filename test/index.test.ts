@@ -6,6 +6,9 @@ import { findModels } from "../src/index";
 import { configureCandidateModelsCache, clearCandidateModelsCache } from "../src/cache-file";
 import { InvalidQueryError } from "../src/query";
 
+// The shipped dataset holds only real measurements (possibly none); tests use fixed fixture numbers.
+vi.mock("../src/data/benchmarks.json", async () => ({ default: (await import("./fixtures/benchmarks.json")).default }));
+
 function tempDir(): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), "smallm-index-test-"));
 }
@@ -134,7 +137,8 @@ describe("findModels (integration)", () => {
     configureCandidateModelsCache({ dir, ttlMs: 10_000 });
     const second = await findModels({ task: "chat", contextLength: 2048 });
 
-    expect(global.fetch).toHaveBeenCalledTimes(1); // second call served from disk, not a new fetch
+    const listCalls = (global.fetch as any).mock.calls.filter((c: unknown[]) => String(c[0]).includes("/api/models?"));
+    expect(listCalls).toHaveLength(1); // second call served from disk, not a new fetch (config lookups are cached with it)
     expect(second).toEqual(first);
   });
 

@@ -4,7 +4,6 @@ import * as os from "os";
 import * as crypto from "crypto";
 import { CacheOptions, HFModel } from "./types";
 import { SmallmError } from "./errors";
-import { fetchCandidateModels } from "./registry/huggingface";
 import { isRawModelArray, validateCacheOptions, MAX_CACHE_TTL_MS } from "./validate";
 import { TTLCache } from "./cache";
 
@@ -401,17 +400,6 @@ function getCache(options?: CacheOptions): CandidateCache {
 }
 
 /**
- * (v0.2) Cached wrapper around fetchCandidateModels, backed by the
- * file-based cache instead of MVP's in-memory Map. Kept for backward
- * compatibility (this exact function existed pre-v0.4) — built on the
- * generic getOrFetchCached below, key-namespaced to "huggingface" so it
- * can't collide with other providers' cache entries.
- */
-export async function fetchCandidateModelsCached(task: string): Promise<HFModel[]> {
-  return getOrFetchCached(`huggingface:${task}`, () => fetchCandidateModels(task));
-}
-
-/**
  * (v0.4) Generic cached-fetch helper, used by index.ts to cache each
  * requested provider's candidate list independently (keyed by
  * `${providerName}:${task}`, so HuggingFace and Ollama results for the
@@ -437,8 +425,21 @@ export async function getOrFetchCached(
   }
 
   const result = await pending;
-  cache.set(key, result);
+  if (!uncacheable.has(result)) cache.set(key, result);
   return result;
+}
+
+/** Lists a provider asked getOrFetchCached not to store. */
+const uncacheable = new WeakSet<HFModel[]>();
+
+/**
+ * Marks a provider's list as not to be cached: it is incomplete (a lookup
+ * was rate-limited or ran out of time) or cheap and fast-changing (a local
+ * Ollama server). Returns the same list.
+ */
+export function markUncacheable(models: HFModel[]): HFModel[] {
+  uncacheable.add(models);
+  return models;
 }
 
 /** Exposed for tests that need to reset cache state between runs. */

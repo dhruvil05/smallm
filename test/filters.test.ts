@@ -1,6 +1,11 @@
-import { describe, it, expect } from "vitest";
-import { applyHardFilters } from "../src/filters";
+import { describe, it, expect, vi } from "vitest";
+import { applyHardFilters, licenseOf } from "../src/filters";
+import { validateQuery } from "../src/query";
+import { ValidationError } from "../src/errors";
 import { HFModel, ModelQuery } from "../src/types";
+
+// The shipped dataset holds only real measurements (possibly none); tests use fixed fixture numbers.
+vi.mock("../src/data/benchmarks.json", async () => ({ default: (await import("./fixtures/benchmarks.json")).default }));
 
 const baseQuery: ModelQuery = { task: "chat", contextLength: 4096 };
 
@@ -120,6 +125,21 @@ describe("applyHardFilters", () => {
     expect(result).toHaveLength(1);
   });
 
+  it("estimates VRAM from the quantization shown in the id or tags", () => {
+    const at8GB = (id: string, paramsB: number, tags: string[] = []) =>
+      applyHardFilters([model({ id, paramsB, tags })], { ...baseQuery, hardware: { type: "gpu", vramGB: 8 } }).length === 1;
+    expect(at8GB("org/Model-13B", 13)).toBe(false); // fp16: 26 GB
+    expect(at8GB("org/Model-13B-GGUF", 13)).toBe(true); // assumed 4-bit: ~7.3 GB
+    expect(at8GB("org/Model-13B-AWQ", 13)).toBe(true);
+    expect(at8GB("mlx-community/Model-13B-4bit", 13)).toBe(true);
+    expect(at8GB("org/Model-13B-GPTQ-Int8", 13)).toBe(false); // explicit 8-bit wins over GPTQ: ~13.8 GB
+    expect(at8GB("org/Model-8B-FP8", 8)).toBe(false); // ~8.5 GB
+    expect(at8GB("llama3:latest", 8, ["llama", "Q4_K_M"])).toBe(true); // Ollama quant level as a tag: ~4.5 GB
+    expect(at8GB("llama3:8b-fp16", 8, ["llama", "F16"])).toBe(false);
+    expect(at8GB("Qwen/Qwen2.5-7B", 7)).toBe(false); // "qwen" must not read as a Q-quant
+    expect(at8GB("org/Model-13B", 13, ["gguf", "safetensors"])).toBe(false); // HF's gguf tag on an fp16 repo: still fp16
+  });
+
   it("(v0.4) does not exclude on vramGB when paramsB is unknown", () => {
     const models = [model({ id: "org/mystery-model", paramsB: null })];
     const result = applyHardFilters(models, {
@@ -156,5 +176,29 @@ describe("applyHardFilters", () => {
     ];
     const result = applyHardFilters(models, { ...baseQuery, maxParamsB: 7 });
     expect(result.map((m) => m.id)).toEqual(["keeper"]);
+  });
+});
+
+describe("license filter (v0.7)", () => {
+  const withLicense = (id: string, license?: string) => model({ id, tags: license ? ["chat", `license:${license}`] : ["chat"] });
+
+  it("reads the license from a license: tag, lowercased", () => {
+    expect(licenseOf(withLicense("a", "Apache-2.0"))).toBe("apache-2.0");
+    expect(licenseOf(withLicense("b"))).toBeNull();
+    expect(licenseOf(model({ id: "c", tags: ["license:"] }))).toBeNull();
+  });
+
+  it("keeps allowed and unknown licenses, drops other known ones", () => {
+    const models = [withLicense("apache", "apache-2.0"), withLicense("mit", "mit"), withLicense("llama", "llama3"), withLicense("unknown")];
+    const result = applyHardFilters(models, { ...baseQuery, licenses: ["apache-2.0", "mit"] });
+    expect(result.map((m) => m.id)).toEqual(["apache", "mit", "unknown"]);
+    expect(applyHardFilters(models, baseQuery)).toHaveLength(4); // no list => no filtering
+  });
+
+  it("validates and normalizes query.licenses", () => {
+    expect(validateQuery({ ...baseQuery, licenses: [" Apache-2.0 "] }).licenses).toEqual(["apache-2.0"]);
+    for (const licenses of [[], [""], [42], "mit", Array(51).fill("mit"), ["x".repeat(65)]]) {
+      expect(() => validateQuery({ ...baseQuery, licenses: licenses as never })).toThrow(ValidationError);
+    }
   });
 });

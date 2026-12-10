@@ -51,6 +51,15 @@ export interface ModelQuery {
    * ["huggingface"] when omitted — identical behavior to v0.1-v0.3.
    */
   providers?: ProviderName[];
+
+  /**
+   * v0.7 addition, optional. Allowed licenses, as HuggingFace license ids
+   * (e.g. ["apache-2.0", "mit"]); case-insensitive. HARD filter: a model
+   * whose license is known and not in the list is excluded. A model with
+   * no license metadata (all Ollama models) is kept, so check `license`
+   * on the results when it matters.
+   */
+  licenses?: string[];
 }
 
 /** v0.3: which scoring strategy to use. */
@@ -92,6 +101,13 @@ export interface ModelMatch {
    * ModelMatch from older code, e.g. in a mock, still type-checks).
    */
   scoringMode?: ScoringMode;
+
+  /**
+   * v0.7 addition. License id from the model's metadata (e.g. "apache-2.0",
+   * "llama3", "other"), or null when unknown. Always populated by
+   * findModels(); optional on the type like scoringMode.
+   */
+  license?: string | null;
 }
 
 /**

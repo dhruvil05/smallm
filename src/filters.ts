@@ -14,6 +14,40 @@ import { isHardwareEnumString, isHardwareSpec } from "./query";
 const ESTIMATED_GB_PER_BILLION_PARAMS = 2;
 
 /**
+ * Quantization markers in a model's id/tags, first match wins, as
+ * effective bits per weight (+0.5 for the block scales quant formats add).
+ * Explicit bit counts come before the 4-bit keywords so "GPTQ-Int8" reads as 8.
+ */
+const QUANT_PATTERNS: [RegExp, (m: RegExpMatchArray) => number][] = [
+  [/(?:^|[^a-z0-9])i?q([1-8])(?:_|$|[^a-z0-9])/, (m) => Number(m[1]) + 0.5], // GGUF/Ollama: Q4_K_M, Q8_0, IQ2_XXS
+  [/(?<!\d)([2-8])-?bits?(?![a-z0-9])/, (m) => Number(m[1]) + 0.5], // 4bit, bnb-4bit, 8-bit
+  [/(?:int|fp)8|w8a/, () => 8.5], // FP8, INT8, W8A8
+  [/int4|nf4|fp4|w4a/, () => 4.5], // INT4, NF4, MXFP4, NVFP4, W4A16
+  // A GGUF repo holds several quants; assume the common 4-bit download.
+  [/awq|gptq|gguf/, () => 4.5],
+];
+
+/** Estimated GB of VRAM per billion params: fp16 unless the id/tags show quantization. */
+function gbPerBillionParams(model: HFModel): number {
+  // HF adds a "gguf" tag to any repo holding a .gguf file, even next to full-precision
+  // weights; only a GGUF repo ("gguf" in its id) gets the 4-bit assumption.
+  const tags = (model.tags ?? []).filter((t) => t.toLowerCase() !== "gguf");
+  const text = [model.id, ...tags].join(" ").toLowerCase();
+  for (const [pattern, bits] of QUANT_PATTERNS) {
+    const match = text.match(pattern);
+    if (match) return bits(match) / 8;
+  }
+  return ESTIMATED_GB_PER_BILLION_PARAMS;
+}
+
+/** License id from a "license:<id>" tag (HuggingFace's convention), lowercased, or null. */
+export function licenseOf(model: HFModel): string | null {
+  const tag = (model.tags ?? []).find((t) => t.toLowerCase().startsWith("license:"));
+  const id = tag?.slice("license:".length).trim().toLowerCase();
+  return id ? id : null;
+}
+
+/**
  * Applies hard filters before any scoring happens. A model failing ANY
  * filter is excluded outright — it never reaches scorer.ts. Unknown values
  * never cause exclusion (MVP Section 4.4's rule, carried forward per the
@@ -62,8 +96,16 @@ export function applyHardFilters(models: HFModel[], query: ModelQuery): HFModel[
     //    estimated footprint exceeds it => exclude. Unknown paramsB, or no
     //    vramGB given, => let through (unknown-value rule again).
     if (isHardwareSpec(query.hardware) && query.hardware.vramGB !== undefined && model.paramsB != null) {
-      const estimatedVramGB = model.paramsB * ESTIMATED_GB_PER_BILLION_PARAMS;
+      const estimatedVramGB = model.paramsB * gbPerBillionParams(model);
       if (estimatedVramGB > query.hardware.vramGB) {
+        return false;
+      }
+    }
+
+    // 6. (v0.7) licenses — known license not in the allow-list => exclude. Unknown => let through.
+    if (query.licenses !== undefined) {
+      const license = licenseOf(model);
+      if (license !== null && !query.licenses.includes(license)) {
         return false;
       }
     }

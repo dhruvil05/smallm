@@ -1,5 +1,8 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import { lookupLatencyMs, benchmarkDatasetSize } from "../src/benchmark";
+
+// The shipped dataset holds only real measurements (possibly none); tests use fixed fixture numbers.
+vi.mock("../src/data/benchmarks.json", async () => ({ default: (await import("./fixtures/benchmarks.json")).default }));
 
 describe("lookupLatencyMs", () => {
   it("returns a latency value for a known (model, hardware) pair", () => {

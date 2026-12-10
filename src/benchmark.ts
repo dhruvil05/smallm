@@ -3,9 +3,8 @@ import benchmarkData from "./data/benchmarks.json";
 
 /**
  * Loaded once at module init from the checked-in dataset.
- * NOTE: the shipped src/data/benchmarks.json numbers are illustrative
- * placeholders for this build — replace with real measured data before
- * relying on maxLatencyMs exclusions in production.
+ * Holds only real measurements, made with scripts/bench-ollama.mjs
+ * (`npm run bench`); it may be empty, in which case maxLatencyMs never excludes.
  */
 const ENTRIES: BenchmarkEntry[] = benchmarkData.entries as BenchmarkEntry[];
 

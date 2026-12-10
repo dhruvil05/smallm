@@ -43,6 +43,7 @@ Optional (map 1:1 to ModelQuery fields):
   --max-latency <ms>           Enforced only when benchmark data exists for the (model, hardware) pair
   --scoring-mode <rule|embedding|hybrid>   Scoring strategy (default: rule)
   --providers <list>           Comma-separated, e.g. huggingface,ollama (default: huggingface)
+  --license <list>             Allowed licenses, e.g. apache-2.0,mit (models with unknown license are kept)
   --limit <n>                  Max results (default: 5)
   --cache-dir <path>           File cache directory
   --cache-ttl <ms>             File cache TTL in ms
@@ -143,6 +144,12 @@ export function parseArgs(argv: string[]): ParsedCli {
         i = next;
         break;
       }
+      case "--license": {
+        const [v, next] = takeValue(arg, i);
+        query.licenses = v.split(",").map((s) => s.trim()).filter(Boolean);
+        i = next;
+        break;
+      }
       case "--limit": {
         const [v, next] = takeValue(arg, i);
         query.limit = Number(v);
@@ -230,6 +237,7 @@ export function formatTable(results: ModelMatch[]): string {
     { header: "NAME", width: 42, get: (m) => truncate(m.name, 42) },
     { header: "PROVIDER", width: 12, get: (m) => truncate(m.provider, 12) },
     { header: "PARAMS(B)", width: 10, get: (m) => (m.paramsB == null ? "?" : String(m.paramsB)) },
+    { header: "LICENSE", width: 12, get: (m) => truncate(m.license ?? "?", 12) },
     { header: "SCORE", width: 6, get: (m) => String(m.score) },
     { header: "MODE", width: 10, get: (m) => m.scoringMode ?? "rule" },
     { header: "REASON", width: 50, get: (m) => truncate(m.reasonWhy, 50) },

@@ -126,6 +126,11 @@ describe("formatTable", () => {
     expect(table).toContain("87");
   });
 
+  it("shows the license column and parses --license", () => {
+    expect(formatTable([{ ...sampleResults[0], license: "apache-2.0" }])).toMatch(/LICENSE[\s\S]*apache-2\.0/);
+    expect(parseArgs(["--task", "chat", "--context", "4096", "--license", "apache-2.0, mit"]).query.licenses).toEqual(["apache-2.0", "mit"]);
+  });
+
   it("shows '?' for a null paramsB instead of 'null'", () => {
     const table = formatTable([{ ...sampleResults[0], paramsB: null }]);
     expect(table).toContain("?");

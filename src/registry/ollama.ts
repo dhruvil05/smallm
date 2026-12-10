@@ -2,6 +2,7 @@ import { RawModel } from "../types";
 import { Provider } from "./provider";
 import { isSafeModelId, isSafeString, sanitizeTags } from "../validate";
 import { readJsonWithLimit, ResponseTooLargeError } from "../http";
+import { markUncacheable } from "../cache-file";
 
 /**
  * Default local Ollama REST API address — Ollama's standard port, on the
@@ -10,6 +11,35 @@ import { readJsonWithLimit, ResponseTooLargeError } from "../http";
  * binds [::1]:11434 would answer instead of the real Ollama.
  */
 const OLLAMA_API_BASE = "http://127.0.0.1:11434";
+const OLLAMA_DEFAULT_PORT = "11434";
+
+/**
+ * The Ollama address to use: OLLAMA_HOST read the way Ollama's own CLI
+ * reads it, else the default. "host" or "host:port" means http, port 11434
+ * when none is given; an explicit http:// or https:// without a port means
+ * 80/443; a path prefix (reverse proxy) is kept. The bind-all addresses
+ * people set for the server (0.0.0.0, [::]) aren't connectable everywhere,
+ * so they mean loopback here. Throws on a value that isn't a usable address.
+ */
+export function ollamaBaseUrl(raw: string | undefined = process.env.OLLAMA_HOST): string {
+  let value = raw?.trim();
+  if (!value) return OLLAMA_API_BASE;
+  if (value.startsWith(":")) value = `127.0.0.1${value}`; // ":11434" means this machine, as in Ollama
+  const hasScheme = /^[a-z][a-z0-9+.-]*:\/\//i.test(value);
+  let url: URL;
+  try {
+    url = new URL(hasScheme ? value : `http://${value}`);
+  } catch {
+    throw new Error("OLLAMA_HOST is not a valid address");
+  }
+  if (url.protocol !== "http:" && url.protocol !== "https:") throw new Error("OLLAMA_HOST must use http:// or https://");
+  if (url.username || url.password) throw new Error("OLLAMA_HOST must not contain a username or password");
+  // URL drops an explicit ":80", so look at the text to tell "host" from "host:80".
+  if (!hasScheme && !/^(\[[^\]]*\]|[^/:]*):\d+/.test(value)) url.port = OLLAMA_DEFAULT_PORT;
+  if (url.hostname === "0.0.0.0") url.hostname = "127.0.0.1";
+  if (url.hostname === "[::]") url.hostname = "[::1]";
+  return `${url.protocol}//${url.host}${url.pathname.replace(/\/+$/, "")}`;
+}
 
 /** Local service, so a short timeout: a process holding the port without answering must not hang the call. */
 export const OLLAMA_TIMEOUT_MS = 3_000;
@@ -69,13 +99,21 @@ function parseParamsB(parameterSize: string | undefined): number | null {
  * It never attempts to pull, install, or download a model.
  */
 async function listOllamaModels(): Promise<RawModel[]> {
+  let base: string;
+  try {
+    base = ollamaBaseUrl();
+  } catch (err) {
+    console.warn(`[smallm] ${(err as Error).message} — returning no Ollama candidates.`);
+    return [];
+  }
+
   let response: Response;
   try {
-    // A local service never needs to redirect; refuse instead of following.
-    response = await fetch(`${OLLAMA_API_BASE}/api/tags`, { signal: AbortSignal.timeout(OLLAMA_TIMEOUT_MS), redirect: "error" });
+    // Ollama never needs to redirect; refuse instead of following.
+    response = await fetch(`${base}/api/tags`, { signal: AbortSignal.timeout(OLLAMA_TIMEOUT_MS), redirect: "error" });
   } catch {
     console.warn(
-      `[smallm] Could not reach local Ollama at ${OLLAMA_API_BASE} — is Ollama running? Returning no Ollama candidates.`
+      `[smallm] Could not reach Ollama at ${base} — is Ollama running? Returning no Ollama candidates.`
     );
     return [];
   }
@@ -109,7 +147,10 @@ async function listOllamaModels(): Promise<RawModel[]> {
     .map((item) => {
       const details = item.details && typeof item.details === "object" ? item.details : {};
       const parameterSize = isSafeString(details.parameter_size, 32) ? details.parameter_size : undefined;
-      return { name: item.name, families: sanitizeTags(details.families), parameterSize };
+      // The quant level (e.g. "Q4_K_M") rides along as a tag so the VRAM filter can see it.
+      const quant = isSafeString(details.quantization_level, 32) ? [details.quantization_level] : [];
+      const families = Array.isArray(details.families) ? details.families : [];
+      return { name: item.name, families: sanitizeTags([...quant, ...families]), parameterSize };
     });
 
   return valid.map((item): RawModel => ({
@@ -133,5 +174,7 @@ async function listOllamaModels(): Promise<RawModel[]> {
 
 export const ollamaProvider: Provider = {
   name: "ollama",
-  listCandidates: async () => listOllamaModels(),
+  // Not cached: a local call is cheap, and a cached list would hide newly
+  // pulled models and keep showing the old server after OLLAMA_HOST changes.
+  listCandidates: async () => markUncacheable(await listOllamaModels()),
 };

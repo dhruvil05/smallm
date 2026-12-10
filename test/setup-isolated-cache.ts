@@ -14,6 +14,8 @@ import { afterAll } from "vitest";
  */
 const isolatedCacheHome = fs.mkdtempSync(path.join(os.tmpdir(), "smallm-test-cache-home-"));
 process.env.XDG_CACHE_HOME = isolatedCacheHome;
+// Tests expect the default Ollama address, whatever the developer's shell sets.
+delete process.env.OLLAMA_HOST;
 
 afterAll(() => {
   fs.rmSync(isolatedCacheHome, { recursive: true, force: true });

@@ -4,10 +4,13 @@ import * as os from "os";
 import * as path from "path";
 import {
   FileTTLCache,
-  fetchCandidateModelsCached,
+  getOrFetchCached,
   clearCandidateModelsCache,
   configureCandidateModelsCache,
 } from "../src/cache-file";
+import { fetchCandidateModels } from "../src/registry/huggingface";
+
+const cachedChat = () => getOrFetchCached("huggingface:chat", () => fetchCandidateModels("chat"));
 
 function tempDir(): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), "smallm-cache-test-"));
@@ -82,7 +85,7 @@ describe("FileTTLCache", () => {
   });
 });
 
-describe("fetchCandidateModelsCached (file-backed)", () => {
+describe("getOrFetchCached (file-backed)", () => {
   const originalFetch = global.fetch;
   let dir: string;
 
@@ -102,20 +105,20 @@ describe("fetchCandidateModelsCached (file-backed)", () => {
   });
 
   it("calls fetch on first request for a task", async () => {
-    await fetchCandidateModelsCached("chat");
+    await cachedChat();
     expect(global.fetch).toHaveBeenCalledTimes(1);
   });
 
   it("does not call fetch again for the same task within TTL", async () => {
-    await fetchCandidateModelsCached("chat");
-    await fetchCandidateModelsCached("chat");
+    await cachedChat();
+    await cachedChat();
     expect(global.fetch).toHaveBeenCalledTimes(1);
   });
 
   it("clearCandidateModelsCache() forces a fresh fetch afterward", async () => {
-    await fetchCandidateModelsCached("chat");
+    await cachedChat();
     clearCandidateModelsCache();
-    await fetchCandidateModelsCached("chat");
+    await cachedChat();
     expect(global.fetch).toHaveBeenCalledTimes(2);
   });
 });

@@ -167,7 +167,8 @@ describe("query hardening", () => {
     try {
       const r = await findModels({ ...base, providers: ["huggingface", "huggingface", "huggingface"], cacheOptions: { dir } });
       expect(r.map((m) => m.name)).toEqual(["org/m-7B"]);
-      expect(global.fetch).toHaveBeenCalledTimes(1);
+      // One list call plus one config.json lookup: repeated providers are fetched once.
+      expect(global.fetch).toHaveBeenCalledTimes(2);
     } finally {
       global.fetch = originalFetch;
       fs.rmSync(dir, { recursive: true, force: true });
