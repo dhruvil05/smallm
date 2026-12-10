@@ -1,6 +1,20 @@
 # Changelog
 
-## Unreleased
+## v0.7.0
+
+**Goal:** better model data (real context windows, parameter counts, quantization-aware VRAM, licenses), `OLLAMA_HOST`, CI with provenance, and cleanup. No API breaks: every new field and option is additive.
+
+### Upgrading from 0.6
+
+No code changes are needed, but results can differ:
+
+1. **Filters now act on data that used to be unknown.** `contextLength`, `maxParamsB` and `vramGB` can now exclude HuggingFace models they used to let through (known context window, metadata size), and `vramGB` lets through quantized models it used to exclude.
+2. **`maxLatencyMs` excludes nothing** until real benchmark data is recorded with `npm run bench`; the old numbers were placeholders.
+3. **`OLLAMA_HOST` is respected.** If your shell sets it (for example `0.0.0.0` for the Ollama server), `smallm` now connects there (`0.0.0.0` means this machine). Ollama results are no longer cached.
+4. **New output:** every result has `license`, and the CLI table has a LICENSE column (13 characters wider).
+5. **A cold HuggingFace query makes up to ~50 extra small requests** (within 8 seconds, then cached).
+
+### Changes
 
 - **Real context windows for HuggingFace models.** `contextWindow` was always `null`; it now comes from GGUF metadata in the list response, or from each model's `config.json` (`max_position_embeddings` and similar, including `text_config` for multimodal models). The `--context` filter and the context-fit score now take effect. Lookups run 8 at a time, follow only HuggingFace redirects, cap each response at 1 MB, stop after a 429, and never fail the query; misses stay `null`. Ollama models still report `null` (see README, Known limitations).
 - **Parameter counts for models without a size in their name.** HuggingFace models now use the exact count from GGUF or safetensors metadata when the name has no `B` size, so models like `DeepSeek-V3.2` (685B) and `gpt2` are no longer `null` and no longer slip past `maxParamsB` / `vramGB`. Totals from packed quantized repos (int32/uint8 storage) are ignored because they undercount. A size in the name still wins.

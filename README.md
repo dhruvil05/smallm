@@ -12,6 +12,8 @@ npm install smallm
 
 Requires Node.js 18 or newer.
 
+**Upgrading from 0.6?** v0.7.0 has no API breaks, but filters now use real context windows, parameter counts and quantization, so results can differ. See [Upgrading from 0.6](./CHANGELOG.md#upgrading-from-06).
+
 **Upgrading from 0.5?** v0.6.0 is a security release with a few breaking changes (no more imports from inside `dist/`, two stricter CLI flag checks, length limits on `task`/`domain`, a new default cache location). See [Upgrading from 0.5](./CHANGELOG.md#upgrading-from-05).
 
 ## Usage
