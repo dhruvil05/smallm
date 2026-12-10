@@ -3,6 +3,7 @@ import { HFApiError, RateLimitError } from "../errors";
 import { Provider } from "./provider";
 import { isSafeModelId, isSafeString, sanitizeTags } from "../validate";
 import { readJsonWithLimit, ResponseTooLargeError } from "../http";
+import { markUncacheable } from "../cache-file";
 
 const HF_API_BASE = "https://huggingface.co/api/models";
 
@@ -68,9 +69,49 @@ interface HFApiListItem {
   pipeline_tag?: string;
   tags?: string[];
   downloads?: number;
+  /** Only on GGUF repos (requested via expand[]=gguf). */
+  gguf?: { context_length?: unknown; total?: unknown };
+  /** Only on safetensors repos: tensor element counts, total and per dtype. */
+  safetensors?: { total?: unknown; parameters?: unknown };
 }
 
-/** A single fetch attempt — no retry logic here, that lives in fetchCandidateModels. */
+/**
+ * Quantized repos (GPTQ/AWQ int32, bitsandbytes/MXFP4 uint8) pack several
+ * weights into one stored element, so safetensors.total undercounts them
+ * by up to 8x. A total that includes these dtypes is not used.
+ */
+const PACKED_DTYPES = ["I32", "U32", "U8", "I64", "U64"];
+
+/** Exact parameter count in billions from GGUF or safetensors metadata, or null. */
+function paramsFromMetadata(item: Partial<HFApiListItem>): number | null {
+  const toBillions = (total: unknown) =>
+    typeof total === "number" && Number.isFinite(total) && total > 0 ? Math.round(total / 1e6) / 1000 : null;
+  const { gguf, safetensors } = item;
+  if (typeof gguf === "object" && gguf !== null) {
+    const fromGguf = toBillions(gguf.total);
+    if (fromGguf !== null) return fromGguf;
+  }
+  if (typeof safetensors !== "object" || safetensors === null) return null;
+  const dtypes = safetensors.parameters;
+  if (typeof dtypes !== "object" || dtypes === null) return null; // can't tell if it's packed
+  if (Object.keys(dtypes).some((d) => PACKED_DTYPES.includes(d))) return null;
+  return toBillions(safetensors.total);
+}
+
+/**
+ * Fields requested from the list endpoint. With expand[], HF returns only
+ * these (plus id), so every field we use must be listed. `gguf` and
+ * `safetensors` carry context length and parameter counts at no extra request cost.
+ */
+const LIST_EXPAND = ["pipeline_tag", "tags", "downloads", "gguf", "safetensors"].map((f) => `expand%5B%5D=${f}`).join("&");
+
+/** Sanity bound for a reported context window (largest real ones are ~10M tokens). */
+const MAX_CONTEXT_WINDOW = 100_000_000;
+
+function toContextWindow(value: unknown): number | null {
+  return typeof value === "number" && Number.isInteger(value) && value > 0 && value <= MAX_CONTEXT_WINDOW ? value : null;
+}
+
 function networkFailureReason(err: unknown): string {
   const name = (err as { name?: string } | null)?.name;
   return name === "TimeoutError" || name === "AbortError" ? `timed out after ${FETCH_TIMEOUT_MS}ms` : "network error";
@@ -97,6 +138,7 @@ async function fetchFollowingSafeRedirects(url: string, signal: AbortSignal): Pr
   throw new HFApiError("HuggingFace API redirected too many times", 310);
 }
 
+/** A single fetch attempt — no retry logic here, that lives in fetchCandidateModels. */
 async function fetchOnce(url: string): Promise<HFModel[]> {
   // One timeout covers the redirects, headers and body read together.
   const signal = AbortSignal.timeout(FETCH_TIMEOUT_MS);
@@ -141,13 +183,95 @@ async function fetchOnce(url: string): Promise<HFModel[]> {
   return (data as Partial<HFApiListItem>[])
     .filter((item) => item !== null && typeof item === "object" && isSafeModelId(item.id))
     .slice(0, FETCH_LIMIT)
-    .map((item): HFModel => ({
-      id: item.id as string,
-      provider: "huggingface",
-      pipeline_tag: isSafeString(item.pipeline_tag, 128) ? item.pipeline_tag : undefined,
-      tags: sanitizeTags(item.tags),
-      downloads: typeof item.downloads === "number" && Number.isFinite(item.downloads) && item.downloads >= 0 ? item.downloads : 0,
-    }));
+    .map((item): HFModel => {
+      const gguf = item.gguf;
+      const contextWindow = toContextWindow(typeof gguf === "object" && gguf !== null ? gguf.context_length : undefined);
+      const paramsB = paramsFromMetadata(item);
+      return {
+        id: item.id as string,
+        provider: "huggingface",
+        pipeline_tag: isSafeString(item.pipeline_tag, 128) ? item.pipeline_tag : undefined,
+        tags: sanitizeTags(item.tags),
+        downloads: typeof item.downloads === "number" && Number.isFinite(item.downloads) && item.downloads >= 0 ? item.downloads : 0,
+        ...(contextWindow !== null ? { contextWindow } : {}),
+        ...(paramsB !== null ? { paramsB, paramsSource: "config" as const } : {}),
+      };
+    });
+}
+
+// ---- Context windows from each model's config.json ----
+
+/** Config fields that hold the trained context length, most common first. */
+const CONFIG_CONTEXT_FIELDS = ["max_position_embeddings", "n_positions", "max_sequence_length", "seq_length", "n_ctx", "max_seq_len"];
+const MAX_CONFIG_BYTES = 1024 * 1024;
+const CONFIG_LOOKUP_CONCURRENCY = 8;
+/** Time for all config lookups of one query together; a slow huggingface.co must not stall findModels. */
+export const CONFIG_LOOKUP_BUDGET_MS = 8_000;
+/** "org/name" with HF's allowed characters; segments can't be "." or "..", so the id can't walk to another path. */
+const HF_REPO_ID = /^[\w-][\w.-]*\/[\w-][\w.-]*$/;
+
+function contextWindowFromConfig(config: unknown): number | null {
+  if (typeof config !== "object" || config === null) return null;
+  // Multimodal models keep the language model's settings under text_config.
+  for (const source of [config, (config as { text_config?: unknown }).text_config]) {
+    if (typeof source !== "object" || source === null) continue;
+    for (const field of CONFIG_CONTEXT_FIELDS) {
+      const value = toContextWindow((source as Record<string, unknown>)[field]);
+      if (value !== null) return value;
+    }
+  }
+  return null;
+}
+
+/**
+ * Reads a model's context window from its config.json. Missing, gated (401)
+ * or unparseable configs return null ("unknown" — never punished by the
+ * filters). Throws only RateLimitError, so the caller can stop looking up.
+ * shortcut: uses the trained length and ignores rope_scaling, so models that
+ * can be stretched further report the conservative value; read rope_scaling
+ * if users hit false exclusions.
+ */
+async function fetchConfigContextWindow(id: string, signal: AbortSignal): Promise<number | null> {
+  if (!HF_REPO_ID.test(id)) return null;
+  try {
+    const response = await fetchFollowingSafeRedirects(`https://huggingface.co/${id}/resolve/main/config.json`, signal);
+    if (response.status === 429) throw new RateLimitError("HuggingFace rate-limited a config lookup (429)");
+    if (!response.ok) return null;
+    return contextWindowFromConfig(await readJsonWithLimit(response, MAX_CONFIG_BYTES));
+  } catch (err) {
+    if (err instanceof RateLimitError) throw err;
+    return null;
+  }
+}
+
+/**
+ * Fills in contextWindow for models that don't have one yet, a few lookups
+ * at a time, within CONFIG_LOOKUP_BUDGET_MS. Never throws: after a 429 or
+ * when time runs out it stops, leaves the rest unknown, and marks the list
+ * uncacheable so the next query tries again instead of reusing the gaps.
+ */
+async function addContextWindows(models: HFModel[]): Promise<HFModel[]> {
+  const result = [...models];
+  const budget = AbortSignal.timeout(CONFIG_LOOKUP_BUDGET_MS);
+  let next = 0;
+  let rateLimited = false;
+
+  const worker = async (): Promise<void> => {
+    while (!rateLimited && !budget.aborted && next < result.length) {
+      const index = next++;
+      const model = result[index];
+      if (model.contextWindow != null) continue;
+      try {
+        const contextWindow = await fetchConfigContextWindow(model.id, budget);
+        if (contextWindow !== null) result[index] = { ...model, contextWindow };
+      } catch {
+        rateLimited = true;
+      }
+    }
+  };
+
+  await Promise.all(Array.from({ length: CONFIG_LOOKUP_CONCURRENCY }, worker));
+  return rateLimited || budget.aborted ? markUncacheable(result) : result;
 }
 
 /**
@@ -161,7 +285,7 @@ async function fetchOnce(url: string): Promise<HFModel[]> {
  */
 export async function fetchCandidateModels(task: string): Promise<HFModel[]> {
   const pipelineTag = mapTaskToPipelineTag(task);
-  const url = `${HF_API_BASE}?pipeline_tag=${encodeURIComponent(pipelineTag)}&limit=${FETCH_LIMIT}&sort=downloads&direction=-1`;
+  const url = `${HF_API_BASE}?pipeline_tag=${encodeURIComponent(pipelineTag)}&limit=${FETCH_LIMIT}&sort=downloads&direction=-1&${LIST_EXPAND}`;
 
   let lastError: HFApiError | undefined;
 
@@ -186,12 +310,12 @@ export async function fetchCandidateModels(task: string): Promise<HFModel[]> {
 }
 
 /**
- * (v0.4) Provider implementation wrapping fetchCandidateModels — no behavior
- * change to the underlying fetch/retry/error logic above, this just adapts
- * the existing function to the shared Provider interface so index.ts can
- * treat HuggingFace the same way it treats every other provider.
+ * (v0.4) Provider implementation wrapping fetchCandidateModels, adapting it
+ * to the shared Provider interface. (v0.7) Also fills in context windows
+ * from each model's config.json, so the context-length filter and score
+ * work for HuggingFace models. The result is cached per task by index.ts.
  */
 export const huggingfaceProvider: Provider = {
   name: "huggingface",
-  listCandidates: (query) => fetchCandidateModels(query.task),
+  listCandidates: async (query) => addContextWindows(await fetchCandidateModels(query.task)),
 };

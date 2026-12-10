@@ -2,7 +2,7 @@ import { ModelQuery, ModelMatch, ProviderName, RawModel } from "./types";
 import { validateQuery } from "./query";
 import { getOrFetchCached } from "./cache-file";
 import { enrichWithParams } from "./params";
-import { applyHardFilters } from "./filters";
+import { applyHardFilters, licenseOf } from "./filters";
 import { computeFinalScore, generateReasonWhyForResult, compareModels } from "./scorer";
 import { mapTaskToPipelineTag, huggingfaceProvider } from "./registry/huggingface";
 import { ollamaProvider } from "./registry/ollama";
@@ -73,7 +73,8 @@ export async function findModels(query: ModelQuery): Promise<ModelMatch[]> {
     validated.providers.map((providerName) => {
       const provider = PROVIDERS[providerName];
       return getOrFetchCached(
-        `${provider.name}:${validated.task}`,
+        // "v2": entries written before 0.7 lack context windows and metadata sizes.
+        `v2:${provider.name}:${validated.task}`,
         () => provider.listCandidates(validated),
         validated.cacheOptions
       );
@@ -109,6 +110,7 @@ export async function findModels(query: ModelQuery): Promise<ModelMatch[]> {
     provider: model.provider ?? "huggingface",
     paramsB: model.paramsB ?? null,
     contextWindow: model.contextWindow ?? null,
+    license: licenseOf(model),
     reasonWhy: generateReasonWhyForResult(result),
     score: result.finalScore,
     scoringMode: result.scoringMode,

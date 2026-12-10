@@ -29,7 +29,9 @@
     "postbuild": "node -e \"try { require('fs').chmodSync('dist/cli.js', 0o755); } catch (e) {}\"",
     "test": "vitest run",
     "test:watch": "vitest",
-    "prepublishOnly": "npm test && npm run build"
+    "prepublishOnly": "npm test && npm run build",
+    "bench": "node scripts/bench-ollama.mjs",
+    "prebench": "npm run build"
   },
   "keywords": [
     "llm",
@@ -43,7 +45,6 @@
   "license": "ISC",
   "devDependencies": {
     "@types/node": "^26.2.0",
-    "eslint": "^10.8.1",
     "typescript": "^7.0.2",
     "vitest": "^4.1.10"
   },
